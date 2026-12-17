@@ -1,0 +1,6 @@
+queries_with_trace=1000
+selected_count_distribution={50: 1000}
+ascending_by_head_dist=1000/1000
+min_head_dist_p50=52527.0, p90=74135.0, p99=90943.0
+max_head_dist_p50=77212.0, p90=102178.0, p99=118713.0
+limit_dist_p50=420216.0, p90=593080.0, p99=727544.0

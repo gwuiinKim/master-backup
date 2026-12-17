@@ -1,0 +1,58 @@
+<section id="channel-traffic-break-even" aria-labelledby="traffic-title">
+  <div class="viz-row" style="justify-content:space-between;align-items:baseline;gap:calc(var(--font-size-base)*.5)">
+    <div>
+      <h2 id="traffic-title">Packed metadata removes the 5× channel-traffic reduction</h2>
+      <p class="text-small">Total channel traffic normalized to the uncompressed vector-only baseline</p>
+    </div>
+    <div class="text-small tabular-nums" style="color:var(--muted-foreground)">NiF vector only = 0.133×</div>
+  </div>
+  <svg viewBox="0 0 720 390" role="img" aria-label="Log-scale chart of total channel traffic normalized to the uncompressed vector-only baseline. The 5x reduction target is 0.2x and all packed metadata cases exceed the original baseline.">
+    <style>
+      #channel-traffic-break-even svg { width:100%; height:auto; display:block; margin-top:calc(var(--font-size-base)*.75); }
+      #channel-traffic-break-even .grid { stroke:var(--border); stroke-width:1; }
+      #channel-traffic-break-even .axis { stroke:var(--muted-foreground); stroke-width:1.25; }
+      #channel-traffic-break-even .tick, #channel-traffic-break-even .label { fill:var(--muted-foreground); font:12px sans-serif; }
+      #channel-traffic-break-even .title { fill:var(--foreground); font:500 13px sans-serif; }
+      #channel-traffic-break-even .target { stroke:var(--destructive); stroke-width:1.5; stroke-dasharray:5 4; }
+      #channel-traffic-break-even .baseline { stroke:var(--muted-foreground); stroke-width:1.5; stroke-dasharray:4 4; }
+      #channel-traffic-break-even .sift { stroke:var(--blue); fill:none; stroke-width:3; }
+      #channel-traffic-break-even .deep { stroke:var(--orange); fill:none; stroke-width:3; }
+      #channel-traffic-break-even .spacev { stroke:var(--green); fill:none; stroke-width:3; stroke-dasharray:7 4; }
+      #channel-traffic-break-even .dot-sift { fill:var(--blue); }
+      #channel-traffic-break-even .dot-deep { fill:var(--orange); }
+      #channel-traffic-break-even .dot-spacev { fill:var(--green); }
+    </style>
+    <line class="grid" x1="90" y1="300" x2="675" y2="300"/>
+    <line class="grid" x1="90" y1="237" x2="675" y2="237"/>
+    <line class="grid" x1="90" y1="174" x2="675" y2="174"/>
+    <line class="grid" x1="90" y1="111" x2="675" y2="111"/>
+    <line class="grid" x1="90" y1="48" x2="675" y2="48"/>
+    <line class="target" x1="90" y1="281" x2="675" y2="281"/>
+    <line class="baseline" x1="90" y1="237" x2="675" y2="237"/>
+    <line class="axis" x1="90" y1="25" x2="90" y2="320"/>
+    <line class="axis" x1="90" y1="320" x2="675" y2="320"/>
+    <text class="tick" x="78" y="304" text-anchor="end">0.1×</text>
+    <text class="tick" x="78" y="241" text-anchor="end">1×</text>
+    <text class="tick" x="78" y="178" text-anchor="end">10×</text>
+    <text class="tick" x="78" y="115" text-anchor="end">100×</text>
+    <text class="label" x="98" y="275" fill="var(--destructive)">5× reduction target: 0.2×</text>
+    <text class="label" x="98" y="231">Original vector-only baseline: 1×</text>
+    <text class="tick" x="155" y="345" text-anchor="middle">10%</text>
+    <text class="tick" x="315" y="345" text-anchor="middle">5%</text>
+    <text class="tick" x="475" y="345" text-anchor="middle">1%</text>
+    <text class="tick" x="635" y="345" text-anchor="middle">0.5%</text>
+    <text class="title" x="382" y="380" text-anchor="middle">Selectivity</text>
+    <text class="title" transform="translate(21 175) rotate(-90)" text-anchor="middle">Total channel traffic / original vector traffic (log scale)</text>
+    <path class="sift" d="M155 216 L315 198 L475 155 L635 136"/>
+    <circle class="dot-sift" cx="155" cy="216" r="5"/><circle class="dot-sift" cx="315" cy="198" r="5"/><circle class="dot-sift" cx="475" cy="155" r="5"/><circle class="dot-sift" cx="635" cy="136" r="5"/>
+    <path class="deep" d="M155 210 L315 192 L475 149 L635 130"/>
+    <circle class="dot-deep" cx="155" cy="210" r="5"/><circle class="dot-deep" cx="315" cy="192" r="5"/><circle class="dot-deep" cx="475" cy="149" r="5"/><circle class="dot-deep" cx="635" cy="130" r="5"/>
+    <path class="spacev" d="M155 210 L315 192 L475 149 L635 130"/>
+    <circle class="dot-spacev" cx="155" cy="210" r="4"/><circle class="dot-spacev" cx="315" cy="192" r="4"/><circle class="dot-spacev" cx="475" cy="149" r="4"/><circle class="dot-spacev" cx="635" cy="130" r="4"/>
+    <g transform="translate(300 16)">
+      <line class="sift" x1="0" y1="0" x2="28" y2="0"/><circle class="dot-sift" cx="14" cy="0" r="4"/><text class="title" x="34" y="4">SIFT</text>
+      <line class="deep" x1="95" y1="0" x2="123" y2="0"/><circle class="dot-deep" cx="109" cy="0" r="4"/><text class="title" x="129" y="4">Deep</text>
+      <line class="spacev" x1="185" y1="0" x2="213" y2="0"/><circle class="dot-spacev" cx="199" cy="0" r="4"/><text class="title" x="219" y="4">SpaceV</text>
+    </g>
+  </svg>
+</section>

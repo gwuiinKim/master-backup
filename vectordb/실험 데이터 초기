@@ -1,0 +1,27 @@
+---프롬프트---
+basedirectory: /home/gwuiinkim/vectordb
+ini파일:${basedirectory}/SPTAG/Release/sift1m.ini 
+python 파일 저장위치: ${basedirectory}/analysis/recall_analysis.py
+
+
+실행파일:${basedirectory}/SPTAG/Release/ssdserving 
+실행할때 ./ssdserving sift1m.ini 이런식으로 실행할 것. 
+
+ini 파일 안에 있는 SearchInternalResultNum 값을 변경해가면서 테스트할것. 
+
+결과에서 볼 내용은 Recall@10 값이 몇으로 나왔는지, 그리고 SearchInternalResultNum 값을 몇으로 했는지를 
+기록해주는 python 프로그램을 작성해줘 .
+
+Recall@10은 실행하면 맨 마지막에 
+[1] Recall@10: 0.897658 MRR@10: 1.000000
+[1] 이런식으로 출력됨.
+
+
+--> 이게 하는일은 
+1. ini 파일에서 SearchInternalResultNum 값을 변경하여 저장. 
+2. 변경된 ini 파일로 ssdserving 프로그램을 실행하여 결과를 얻음.
+3. 결과에서 Recall@10 값을 추출하여 기록.
+4. SearchInternalResultNum 값과 Recall@10 값을 함께 기록하여 분석할 수 있도록 함.
+
+
+

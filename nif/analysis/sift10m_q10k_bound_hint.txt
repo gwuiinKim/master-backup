@@ -1,0 +1,3 @@
+success_q=5710, fail_or_partial_q=4290
+success avg(min,max,limit)=(40510.7,63379.8,324085.9)
+fail    avg(min,max,limit)=(61716.0,85724.7,493728.3)

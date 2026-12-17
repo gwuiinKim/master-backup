@@ -1,0 +1,671 @@
+#include "myspdk.h"
+
+#include "spdk/stdinc.h"
+
+#include "spdk/nvme.h"
+#include "spdk/vmd.h"
+#include "spdk/env.h"
+#include "spdk/string.h"
+#include "spdk/log.h"
+
+#define DATA_BUFFER_STRING "Hello world! from SPDK NVMe driver"
+
+static struct spdk_nvme_qpair *** g_qpairs = NULL;
+static int g_num_threads = 1;
+static int g_num_namespaces = 0;
+
+struct ctrlr_entry {
+	struct spdk_nvme_ctrlr		*ctrlr;
+	TAILQ_ENTRY(ctrlr_entry)	link;
+	char				name[1024];
+};
+
+struct ns_entry {
+	struct spdk_nvme_ctrlr	*ctrlr;
+	struct spdk_nvme_ns	*ns;
+	TAILQ_ENTRY(ns_entry)	link;
+};
+
+
+#include <inttypes.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+struct thread_stats {
+    uint64_t cnt;
+    uint64_t sum_ticks;
+    uint64_t max_ticks;
+};
+struct myspdk_data {
+    struct ns_entry *ns_entry;
+    char *buf;
+    char *buf2;
+    int *outstanding_counter;
+    struct spdk_nvme_cmd *cmd;
+    struct spdk_nvme_qpair *qpair;
+
+    // [추가] completion에서 latency 측정용
+    uint64_t submit_tsc;
+    int owner_tid;
+
+    // [추가] 스레드별 집계 배열(포인터)
+    uint64_t *lat_sum_ticks_by_tid;
+    uint64_t *lat_max_ticks_by_tid;
+    uint64_t *lat_cnt_by_tid;
+};
+
+static __thread struct myspdk_thread_ctx* g_tls = NULL;
+
+static struct myspdk_thread_ctx* myspdk_tls_get_or_create(void)
+{
+    if (g_tls) return g_tls;
+
+    // ✅ 이 “현재 OS 스레드”에서 qpair들을 alloc
+    g_tls = myspdk_thread_ctx_create();   // 내부에서 ns마다 qpair alloc
+    return g_tls;
+}
+
+
+
+
+static inline uint64_t _ticks_now(void) {
+    return spdk_get_ticks();
+}
+
+static inline double _ticks_to_ms(uint64_t dt) {
+    return (double)dt * 1000.0 / (double)spdk_get_ticks_hz();
+}
+
+static inline double _ticks_to_us(uint64_t dt) {
+    return (double)dt * 1000000.0 / (double)spdk_get_ticks_hz();
+}
+
+
+static TAILQ_HEAD(, ctrlr_entry) g_controllers = TAILQ_HEAD_INITIALIZER(g_controllers);
+static TAILQ_HEAD(, ns_entry) g_namespaces = TAILQ_HEAD_INITIALIZER(g_namespaces);
+static struct spdk_nvme_transport_id g_trid = {};
+
+static bool g_vmd = false;
+
+
+
+static void
+register_ns(struct spdk_nvme_ctrlr *ctrlr, struct spdk_nvme_ns *ns)
+{
+	struct ns_entry *entry;
+
+	if (!spdk_nvme_ns_is_active(ns)) {
+		return;
+	}
+
+	entry = malloc(sizeof(struct ns_entry));
+	if (entry == NULL) {
+		perror("ns_entry malloc");
+		exit(1);
+	}
+
+	entry->ctrlr = ctrlr;
+	entry->ns = ns;
+	TAILQ_INSERT_TAIL(&g_namespaces, entry, link);
+
+	printf("  Namespace ID: %d size: %juGB\n", spdk_nvme_ns_get_id(ns),
+	       spdk_nvme_ns_get_size(ns) / 1000000000);
+}
+
+
+static void
+custom_complete(void *arg, const struct spdk_nvme_cpl *completion)
+{
+    struct myspdk_data *data = arg;
+
+    // submit->complete latency
+    uint64_t done_tsc = spdk_get_ticks();
+    uint64_t lat = done_tsc - data->submit_tsc;
+
+    int tid = data->owner_tid;
+
+#ifdef _OPENMP
+    #pragma omp atomic
+#endif
+    data->lat_sum_ticks_by_tid[tid] += lat;
+
+#ifdef _OPENMP
+    #pragma omp atomic
+#endif
+    data->lat_cnt_by_tid[tid] += 1;
+
+#ifdef _OPENMP
+    #pragma omp critical(myspdk_lat_max)
+#endif
+    {
+        if (lat > data->lat_max_ticks_by_tid[tid]) {
+            data->lat_max_ticks_by_tid[tid] = lat;
+        }
+    }
+
+    if (spdk_nvme_cpl_is_error(completion)) {
+        spdk_nvme_qpair_print_completion(data->qpair, (struct spdk_nvme_cpl *)completion);
+        fprintf(stderr, "I/O error status: %s\n",
+                spdk_nvme_cpl_get_status_string(&completion->status));
+        fprintf(stderr, "Write I/O failed\n");
+    }
+
+    (*data->outstanding_counter)--;
+}
+
+MYSPDK_API void 
+myspdk_run(int num)
+{
+    struct ns_entry         *ns_entry;
+    struct spdk_nvme_qpair  *qpair;
+
+    struct myspdk_data      *batch_reqs[num];
+
+    int outstanding_io = 0;
+    int i, rc;
+
+    // -----------------------------
+    // [Profiling counters: 기존 유지]
+    // -----------------------------
+    uint64_t t_run_begin = _ticks_now();
+    uint64_t t_qpair_alloc = 0;
+
+    uint64_t t_submit_loop_total = 0;
+    uint64_t t_alloc_total = 0;
+    uint64_t t_dma_total = 0;
+    uint64_t t_vtophys_total = 0;
+    uint64_t t_cmd_build_total = 0;
+    uint64_t t_submit_total = 0;
+
+    uint64_t t_poll_total = 0;
+
+    uint64_t t_cleanup_total = 0;
+    uint64_t t_qpair_free = 0;
+
+    int poll_iters = 0;
+
+    // -----------------------------
+    // [추가] completion-latency 통계 (tid별)
+    // -----------------------------
+    int nthreads = 1;
+#ifdef _OPENMP
+    nthreads = omp_get_max_threads();
+#endif
+    uint64_t *lat_sum_ticks_by_tid = calloc((size_t)nthreads, sizeof(uint64_t));
+    uint64_t *lat_max_ticks_by_tid = calloc((size_t)nthreads, sizeof(uint64_t));
+    uint64_t *lat_cnt_by_tid       = calloc((size_t)nthreads, sizeof(uint64_t));
+
+    if (!lat_sum_ticks_by_tid || !lat_max_ticks_by_tid || !lat_cnt_by_tid) {
+        fprintf(stderr, "lat arrays alloc failed\n");
+        return;
+    }
+
+    #ifdef _OPENMP
+    int tid = omp_get_thread_num();
+    #else
+    int tid = 0;
+    #endif
+
+    int ns_idx = 0;
+
+    if (!g_qpairs || tid >= g_num_threads) {
+        fprintf(stderr, "qpair pool not initialized for tid=%d (g_num_threads=%d)\n", tid, g_num_threads);
+    return;
+}
+    
+
+
+    TAILQ_FOREACH(ns_entry, &g_namespaces, link) {
+
+        // ---- qpair alloc time ----
+        uint64_t t0 = _ticks_now();
+        // qpair = spdk_nvme_ctrlr_alloc_io_qpair(ns_entry->ctrlr, NULL, 0);
+        qpair = g_qpairs[ns_idx][tid];
+
+        uint64_t t1 = _ticks_now();
+        t_qpair_alloc += (t1 - t0);
+
+        if (qpair == NULL) {
+            printf("ERROR: spdk_nvme_ctrlr_alloc_io_qpair() failed\n");
+            return;
+        }
+
+        // 기존 의도: 고정 크기
+        const uint64_t size  = 0x1000;
+        const uint64_t size2 = 0x2000;
+
+        // ---- submit loop ----
+        uint64_t t_submit_loop_begin = _ticks_now();
+
+        for (i = 0; i < num; i++) {
+
+            // (1) data alloc/calloc
+            uint64_t a0 = _ticks_now();
+            struct myspdk_data *data = calloc(1, sizeof(struct myspdk_data));
+            uint64_t a1 = _ticks_now();
+            t_alloc_total += (a1 - a0);
+
+            batch_reqs[i] = data;
+
+            data->qpair = qpair;
+            data->ns_entry = ns_entry;
+            data->outstanding_counter = &outstanding_io;
+
+            // [추가] tid + latency 배열 포인터
+#ifdef _OPENMP
+            data->owner_tid = omp_get_thread_num();
+#else
+            data->owner_tid = 0;
+#endif
+            data->lat_sum_ticks_by_tid = lat_sum_ticks_by_tid;
+            data->lat_max_ticks_by_tid = lat_max_ticks_by_tid;
+            data->lat_cnt_by_tid       = lat_cnt_by_tid;
+
+            // (2) dma alloc
+            uint64_t d0 = _ticks_now();
+            data->buf  = spdk_dma_zmalloc(size,  0x1000, NULL);
+            data->buf2 = spdk_dma_zmalloc(size2, 0x1000, NULL);
+            uint64_t d1 = _ticks_now();
+            t_dma_total += (d1 - d0);
+
+            if (data->buf == NULL || data->buf2 == NULL) {
+                printf("ERROR: write buffer allocation failed at index %d\n", i);
+                return;
+            }
+
+            // (3) vtophys (임시 변수로 안전하게)
+            uint64_t v0 = _ticks_now();
+            uint64_t sz1 = size;
+            uint64_t sz2 = size2;
+            uint64_t phys_addr  = spdk_vtophys(data->buf,  &sz1);
+            uint64_t phys_addr2 = spdk_vtophys(data->buf2, &sz2);
+            uint64_t v1 = _ticks_now();
+            t_vtophys_total += (v1 - v0);
+
+            if (phys_addr == SPDK_VTOPHYS_ERROR || phys_addr2 == SPDK_VTOPHYS_ERROR) {
+                fprintf(stderr, "vtophys failed at index %d\n", i);
+                exit(1);
+            }
+
+            // (4) cmd alloc + fill
+            uint64_t c0 = _ticks_now();
+            struct spdk_nvme_cmd *cmd = calloc(1, sizeof(struct spdk_nvme_cmd));
+            cmd->opc = 0xF1;
+            cmd->nsid = spdk_nvme_ns_get_id(ns_entry->ns);
+            cmd->cdw10 = (uint32_t)size;
+            cmd->cdw11 = (uint32_t)size2;
+            cmd->dptr.prp.prp1 = phys_addr;
+            cmd->dptr.prp.prp2 = phys_addr2;
+            data->cmd = cmd;
+            uint64_t c1 = _ticks_now();
+            t_cmd_build_total += (c1 - c0);
+
+            // (5) submit
+            uint64_t s0 = _ticks_now();
+               // [추가] submit 직후 tick 기록 (completion latency 계산용)
+            data->submit_tsc = spdk_get_ticks();
+            rc = spdk_nvme_ctrlr_cmd_io_raw(ns_entry->ctrlr, qpair, cmd,
+                                            NULL, 0,
+                                            custom_complete, data);
+            uint64_t s1 = _ticks_now();
+            t_submit_total += (s1 - s0);
+
+            if (rc != 0) {
+                fprintf(stderr, "starting write I/O failed at index %d\n", i);
+                exit(1);
+            }
+
+         
+
+            outstanding_io++;
+        }
+
+        uint64_t t_submit_loop_end = _ticks_now();
+        t_submit_loop_total += (t_submit_loop_end - t_submit_loop_begin);
+
+        // ---- poll loop ----
+        uint64_t p0 = _ticks_now();
+        while (outstanding_io > 0) {
+            spdk_nvme_qpair_process_completions(qpair, 0);
+            poll_iters++;
+        }
+        uint64_t p1 = _ticks_now();
+        t_poll_total += (p1 - p0);
+
+        // ---- cleanup per request ----
+        uint64_t cl0 = _ticks_now();
+        for (i = 0; i < num; i++) {
+            struct myspdk_data *data = batch_reqs[i];
+            if (data) {
+                if (data->buf)  spdk_dma_free(data->buf);
+                if (data->buf2) spdk_dma_free(data->buf2);
+                if (data->cmd)  free(data->cmd);
+                free(data);
+            }
+        }
+        uint64_t cl1 = _ticks_now();
+        t_cleanup_total += (cl1 - cl0);
+
+        // ---- qpair free ----
+        uint64_t qf0 = _ticks_now();
+        // spdk_nvme_ctrlr_free_io_qpair(qpair);
+        uint64_t qf1 = _ticks_now();
+        t_qpair_free += (qf1 - qf0);
+
+
+        ns_idx++;
+    }
+
+    uint64_t t_run_end = _ticks_now();
+    double total_ms = _ticks_to_ms(t_run_end - t_run_begin);
+    uint64_t hz = spdk_get_ticks_hz();
+
+
+    /*
+    // -----------------------------
+    // Print: 기존 stage timings
+    // -----------------------------
+    printf("\n========== myspdk_run profiling ==========\n");
+    printf("num requests            : %d\n", num);
+    printf("total time              : %.3f ms\n", total_ms);
+
+    printf("\n-- qpair --\n");
+    printf("alloc_io_qpair          : %.3f ms\n", _ticks_to_ms(t_qpair_alloc));
+    printf("free_io_qpair           : %.3f ms\n", _ticks_to_ms(t_qpair_free));
+
+    printf("\n-- submit path (accumulated) --\n");
+    printf("submit loop total       : %.3f ms\n", _ticks_to_ms(t_submit_loop_total));
+    printf("  data calloc           : %.3f ms (avg %.2f us/req)\n",
+           _ticks_to_ms(t_alloc_total), _ticks_to_us(t_alloc_total) / (double)num);
+    printf("  dma_zmalloc (2 bufs)  : %.3f ms (avg %.2f us/req)\n",
+           _ticks_to_ms(t_dma_total), _ticks_to_us(t_dma_total) / (double)num);
+    printf("  vtophys (2 bufs)      : %.3f ms (avg %.2f us/req)\n",
+           _ticks_to_ms(t_vtophys_total), _ticks_to_us(t_vtophys_total) / (double)num);
+    printf("  cmd build             : %.3f ms (avg %.2f us/req)\n",
+           _ticks_to_ms(t_cmd_build_total), _ticks_to_us(t_cmd_build_total) / (double)num);
+    printf("  cmd submit            : %.3f ms (avg %.2f us/req)\n",
+           _ticks_to_ms(t_submit_total), _ticks_to_us(t_submit_total) / (double)num);
+
+    printf("\n-- polling --\n");
+    printf("poll total              : %.3f ms\n", _ticks_to_ms(t_poll_total));
+    printf("poll iterations         : %d\n", poll_iters);
+
+    printf("\n-- cleanup --\n");
+    printf("cleanup total           : %.3f ms\n", _ticks_to_ms(t_cleanup_total));
+
+    // -----------------------------
+    // Print: completion latency (추가)
+    // -----------------------------
+    printf("\n-- completion latency (submit->complete) --\n");
+    for (int t = 0; t < nthreads; t++) {
+        if (lat_cnt_by_tid[t] == 0) continue;
+        double avg_us = (double)lat_sum_ticks_by_tid[t] * 1e6 / (double)hz / (double)lat_cnt_by_tid[t];
+        double max_us = (double)lat_max_ticks_by_tid[t] * 1e6 / (double)hz;
+        printf("tid=%d  cnt=%" PRIu64 "  avg=%.2f us  max=%.2f us\n",
+               t, lat_cnt_by_tid[t], avg_us, max_us);
+    }
+
+    printf("=========================================\n\n");
+
+    */
+    free(lat_sum_ticks_by_tid);
+    free(lat_max_ticks_by_tid);
+    free(lat_cnt_by_tid);
+}
+
+
+
+
+static bool
+probe_cb(void *cb_ctx, const struct spdk_nvme_transport_id *trid,
+	 struct spdk_nvme_ctrlr_opts *opts)
+{
+	printf("Attaching to %s\n", trid->traddr);
+
+	return true;
+}
+
+static void
+attach_cb(void *cb_ctx, const struct spdk_nvme_transport_id *trid,
+	  struct spdk_nvme_ctrlr *ctrlr, const struct spdk_nvme_ctrlr_opts *opts)
+{
+	int nsid;
+	struct ctrlr_entry *entry;
+	struct spdk_nvme_ns *ns;
+	const struct spdk_nvme_ctrlr_data *cdata;
+
+	entry = malloc(sizeof(struct ctrlr_entry));
+	if (entry == NULL) {
+		perror("ctrlr_entry malloc");
+		exit(1);
+	}
+
+	printf("Attached to %s\n", trid->traddr);
+
+	/*
+	 * spdk_nvme_ctrlr is the logical abstraction in SPDK for an NVMe
+	 *  controller.  During initialization, the IDENTIFY data for the
+	 *  controller is read using an NVMe admin command, and that data
+	 *  can be retrieved using spdk_nvme_ctrlr_get_data() to get
+	 *  detailed information on the controller.  Refer to the NVMe
+	 *  specification for more details on IDENTIFY for NVMe controllers.
+	 */
+	cdata = spdk_nvme_ctrlr_get_data(ctrlr);
+
+	snprintf(entry->name, sizeof(entry->name), "%-20.20s (%-20.20s)", cdata->mn, cdata->sn);
+
+	entry->ctrlr = ctrlr;
+	TAILQ_INSERT_TAIL(&g_controllers, entry, link);
+
+	/*
+	 * Each controller has one or more namespaces.  An NVMe namespace is basically
+	 *  equivalent to a SCSI LUN.  The controller's IDENTIFY data tells us how
+	 *  many namespaces exist on the controller.  For Intel(R) P3X00 controllers,
+	 *  it will just be one namespace.
+	 *
+	 * Note that in NVMe, namespace IDs start at 1, not 0.
+	 */
+	for (nsid = spdk_nvme_ctrlr_get_first_active_ns(ctrlr); nsid != 0;
+	     nsid = spdk_nvme_ctrlr_get_next_active_ns(ctrlr, nsid)) {
+		ns = spdk_nvme_ctrlr_get_ns(ctrlr, nsid);
+		if (ns == NULL) {
+			continue;
+		}
+		register_ns(ctrlr, ns);
+	}
+}
+
+static void
+cleanup(void)
+{
+	struct ns_entry *ns_entry, *tmp_ns_entry;
+	struct ctrlr_entry *ctrlr_entry, *tmp_ctrlr_entry;
+	struct spdk_nvme_detach_ctx *detach_ctx = NULL;
+
+	TAILQ_FOREACH_SAFE(ns_entry, &g_namespaces, link, tmp_ns_entry) {
+		TAILQ_REMOVE(&g_namespaces, ns_entry, link);
+		free(ns_entry);
+	}
+
+	TAILQ_FOREACH_SAFE(ctrlr_entry, &g_controllers, link, tmp_ctrlr_entry) {
+		TAILQ_REMOVE(&g_controllers, ctrlr_entry, link);
+		spdk_nvme_detach_async(ctrlr_entry->ctrlr, &detach_ctx);
+		free(ctrlr_entry);
+	}
+
+	if (detach_ctx) {
+		spdk_nvme_detach_poll(detach_ctx);
+	}
+}
+
+static void
+usage(const char *program_name)
+{
+	printf("%s [options]", program_name);
+	printf("\t\n");
+	printf("options:\n");
+	printf("\t[-d DPDK huge memory size in MB]\n");
+	printf("\t[-g use single file descriptor for DPDK memory segments]\n");
+	printf("\t[-i shared memory group ID]\n");
+	// spdk_nvme_transport_id_usage(stdout, 0);
+	printf("\t[-V enumerate VMD]\n");
+#ifdef DEBUG
+	printf("\t[-L enable debug logging]\n");
+#else
+	printf("\t[-L enable debug logging (flag disabled, must reconfigure with --enable-debug)]\n");
+#endif
+}
+
+static int
+parse_args(int argc, char **argv, struct spdk_env_opts *env_opts)
+{
+	int op, rc;
+
+	spdk_nvme_trid_populate_transport(&g_trid, SPDK_NVME_TRANSPORT_PCIE);
+	snprintf(g_trid.subnqn, sizeof(g_trid.subnqn), "%s", SPDK_NVMF_DISCOVERY_NQN);
+
+	while ((op = getopt(argc, argv, "d:ghi:r:L:V")) != -1) {
+		switch (op) {
+		case 'V':
+			g_vmd = true;
+			break;
+		case 'i':
+			env_opts->shm_id = spdk_strtol(optarg, 10);
+			if (env_opts->shm_id < 0) {
+				fprintf(stderr, "Invalid shared memory ID\n");
+				return env_opts->shm_id;
+			}
+			break;
+		case 'g':
+			env_opts->hugepage_single_segments = true;
+			break;
+		case 'r':
+			if (spdk_nvme_transport_id_parse(&g_trid, optarg) != 0) {
+				fprintf(stderr, "Error parsing transport address\n");
+				return 1;
+			}
+			break;
+		case 'd':
+			env_opts->mem_size = spdk_strtol(optarg, 10);
+			if (env_opts->mem_size < 0) {
+				fprintf(stderr, "Invalid DPDK memory size\n");
+				return env_opts->mem_size;
+			}
+			break;
+		case 'L':
+			rc = spdk_log_set_flag(optarg);
+			if (rc < 0) {
+				fprintf(stderr, "unknown flag\n");
+				usage(argv[0]);
+				exit(EXIT_FAILURE);
+			}
+#ifdef DEBUG
+			spdk_log_set_print_level(SPDK_LOG_DEBUG);
+#endif
+			break;
+		case 'h':
+			usage(argv[0]);
+			exit(EXIT_SUCCESS);
+		default:
+			usage(argv[0]);
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+
+
+MYSPDK_API void myspdk_fini(void)
+{
+    myspdk_qpair_pool_fini();
+
+    fflush(stdout);
+	cleanup();
+	if (g_vmd) {
+		spdk_vmd_fini();
+	}
+
+
+
+	spdk_env_fini();
+}
+
+
+
+MYSPDK_API int init_spdk(int argc, const char **argv, int nthreads)
+{
+	int rc;
+	struct spdk_env_opts opts;
+
+	/*
+	 * SPDK relies on an abstraction around the local environment
+	 * named env that handles memory allocation and PCI device operations.
+	 * This library must be initialized first.
+	 *
+	 */
+	opts.opts_size = sizeof(opts);
+	spdk_env_opts_init(&opts);
+	rc = parse_args(argc, argv, &opts);
+	if (rc != 0) {
+		return rc;
+	}
+
+	opts.name = "VectorDB";
+	if (spdk_env_init(&opts) < 0) {
+		fprintf(stderr, "Unable to initialize SPDK env\n");
+		return 1;
+	}
+
+	printf("Initializing NVMe Controllers\n");
+
+	if (g_vmd && spdk_vmd_init()) {
+		fprintf(stderr, "Failed to initialize VMD."
+			" Some NVMe devices can be unavailable.\n");
+	}
+
+	/*
+	 * Start the SPDK NVMe enumeration process.  probe_cb will be called
+	 *  for each NVMe controller found, giving our application a choice on
+	 *  whether to attach to each controller.  attach_cb will then be
+	 *  called for each controller after the SPDK NVMe driver has completed
+	 *  initializing the controller we chose to attach.
+	 */
+	rc = spdk_nvme_probe(&g_trid, NULL, probe_cb, attach_cb, NULL);
+	if (rc != 0) {
+		fprintf(stderr, "spdk_nvme_probe() failed\n");
+		rc = 1;
+		goto exit;
+	}
+
+	if (TAILQ_EMPTY(&g_controllers)) {
+		fprintf(stderr, "no NVMe controllers found\n");
+		rc = 1;
+		goto exit;
+	}
+
+
+    printf("initializing qpair pool for %d threads...\n", nthreads);
+
+    
+    rc = myspdk_qpair_pool_init(nthreads);
+    if (rc != 0) {
+        fprintf(stderr, "myspdk_qpair_pool_init() failed\n");
+        goto exit;
+    }
+
+	printf("Initialization complete.\n");
+	return rc;
+
+exit:
+	fflush(stdout);
+	cleanup();
+	if (g_vmd) {
+		spdk_vmd_fini();
+	}
+
+	spdk_env_fini();
+	return rc;
+}

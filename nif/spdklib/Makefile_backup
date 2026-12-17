@@ -1,0 +1,12 @@
+CC      := gcc
+CFLAGS  := -O2 -Wall
+TARGET  := ioctl
+SRC     := ioctl.c
+
+all: $(TARGET)
+
+$(TARGET): $(SRC)
+	$(CC) $(CFLAGS) -o $@ $^
+
+clean:
+	rm -f $(TARGET) *.o

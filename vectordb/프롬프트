@@ -1,0 +1,3 @@
+base_directory: /home/gwuiinkim/vectordb/SPTAG/Release/
+실행 binary: ${base_directory}/ssdserving
+ini:        ${base_directory}/sift10m.ini

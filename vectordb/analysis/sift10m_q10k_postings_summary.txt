@@ -1,0 +1,9 @@
+queries_with_trace=10000
+selected_count_distribution={49: 1, 50: 9999}
+ascending_by_head_dist=10000/10000
+min_head_dist_p50=51570.0, p90=74413.0, p99=90626.0
+max_head_dist_p50=77433.0, p90=101615.0, p99=118724.0
+limit_dist_p50=412560.0, p90=595304.0, p99=725008.0
+hits@10_vs_GT10=91949/100000 (0.919490)
+hits@50_vs_GT10=91951/100000 (0.919510)
+hits@50_vs_GT100=499142/1000000 (0.499142)

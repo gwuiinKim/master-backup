@@ -1,0 +1,5 @@
+python3 SPTAG/Release/evaluation/run_ssdserving_eval.py \
+  --dataset turing \
+  --recall 0.90 \
+  --runs 5
+  --sudo-once

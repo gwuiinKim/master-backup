@@ -1,0 +1,24 @@
+SPDK_DIR ?= /home/gwuiinkim/vectordb/spdk
+
+# 우리 빌드 산출물의 pkgconfig 우선
+PKG_CONFIG_PATH := $(SPDK_DIR)/build/lib/pkgconfig:$(SPDK_DIR)/dpdk/build/lib/pkgconfig:$(PKG_CONFIG_PATH)
+PKGCONFIG      := PKG_CONFIG_PATH="$(PKG_CONFIG_PATH)" pkg-config
+
+CFLAGS += $(shell $(PKGCONFIG) --cflags spdk_nvme spdk_env_dpdk spdk_log spdk_vmd)
+
+# pkg-config 결과 + ISA-L/OpenSSL을 명시적으로 보강
+LDLIBS += $(shell $(PKGCONFIG) --libs spdk_nvme spdk_env_dpdk spdk_log spdk_vmd) \
+          -L$(SPDK_DIR)/isa-l-crypto/.libs -lisal_crypto \
+          -L$(SPDK_DIR)/isa-l/.libs -lisal \
+          -lssl -lcrypto -lpthread -lrt -ldl -lm -lnuma -lfuse3 -lkeyutils -laio
+
+all: myspdk
+myspdk: myspdk.o
+	$(CC) $^ -o $@ $(LDLIBS)
+
+%.o: %.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+clean:
+	rm -f myspdk myspdk.o
+.PHONY: all clean

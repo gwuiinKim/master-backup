@@ -1,0 +1,16 @@
+dataset,selectivity_percent,ini,probed_clusters,vectors_per_cluster,candidate_vectors_per_query,vector_bytes
+sift1b,0.5,SPTAG/Release/evaluation/sift/sift10m-0.94-0.5.ini,1388,60.0,83280.0,128.0
+sift1b,1.0,SPTAG/Release/evaluation/sift/sift10m-0.94-1.ini,946,60.0,56760.0,128.0
+sift1b,5.0,SPTAG/Release/evaluation/sift/sift10m-0.94-5.ini,455,60.0,27300.0,128.0
+sift1b,10.0,SPTAG/Release/evaluation/sift/sift10m-0.94-10.ini,353,60.0,21180.0,128.0
+sift1b,20.0,SPTAG/Release/evaluation/sift/sift10m-0.94-20.ini,248,60.0,14880.0,128.0
+deep1b,0.5,SPTAG/Release/evaluation/deep/deep10m-0.94-0.5.ini,2349,40.0,93960.0,192.0
+deep1b,1.0,SPTAG/Release/evaluation/deep/deep10m-0.94-1.ini,1653,40.0,66120.0,192.0
+deep1b,5.0,SPTAG/Release/evaluation/deep/deep10m-0.94-5.ini,655,40.0,26200.0,192.0
+deep1b,10.0,SPTAG/Release/evaluation/deep/deep10m-0.94-10.ini,520,40.0,20800.0,192.0
+deep1b,20.0,SPTAG/Release/evaluation/deep/deep10m-0.94-20.ini,421,40.0,16840.0,192.0
+spacev1b,0.5,SPTAG/Release/evaluation/spacev1b/spacev1b10m-0.94-0.5.ini,13782,40.0,551280.0,100.0
+spacev1b,1.0,SPTAG/Release/evaluation/spacev1b/spacev1b10m-0.94-1.ini,3646,40.0,145840.0,100.0
+spacev1b,5.0,SPTAG/Release/evaluation/spacev1b/spacev1b10m-0.94-5.ini,1302,40.0,52080.0,100.0
+spacev1b,10.0,SPTAG/Release/evaluation/spacev1b/spacev1b10m-0.94-10.ini,550,40.0,22000.0,100.0
+spacev1b,20.0,SPTAG/Release/evaluation/spacev1b/spacev1b10m-0.94-20.ini,583,40.0,23320.0,100.0

@@ -1,0 +1,7 @@
+1. 맨 처음에 설치시 docs/linuxinstallation.md? 이거 참고해야함.
+2. make ssdserving만 가능
+3. Debug로 build 하려면 
+cmake .. -DCMAKE_BUILD_TYPE=Debug -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+cmake .. -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+로 해야함.
+4. spdklib 쪽 header 파일 포함시키려면 CMakeLists.txt에 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/../spdklib") 이런 느낌으로다가 추가해야함

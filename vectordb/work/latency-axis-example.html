@@ -1,0 +1,99 @@
+<div id="latency-axis-example">
+  <h2>같은 SSD latency 데이터: 선형 축과 log 축</h2>
+  <div class="viz-controls">
+    <label class="form-label" for="latency-axis-dataset">Dataset
+      <select id="latency-axis-dataset" class="form-select">
+        <option value="deep">DEEP</option>
+        <option value="sift">SIFT</option>
+      </select>
+    </label>
+  </div>
+  <div class="latency-axis-grid">
+    <section>
+      <h3>선형 y축</h3>
+      <svg id="latency-linear" role="img" aria-label="Linear scale SSD phase latency chart"></svg>
+    </section>
+    <section>
+      <h3>Log y축</h3>
+      <svg id="latency-log" role="img" aria-label="Logarithmic scale SSD phase latency chart"></svg>
+    </section>
+  </div>
+  <div class="legend" aria-label="Legend"><span><i class="legend-swatch metadata"></i>Metadata/codeword</span><span><i class="legend-swatch vector"></i>Vector</span></div>
+  <p id="latency-axis-note" class="text-small text-muted" aria-live="polite"></p>
+</div>
+<style>
+  #latency-axis-example .latency-axis-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px; }
+  #latency-axis-example section { min-width:0; }
+  #latency-axis-example h3 { margin:0 0 8px; }
+  #latency-axis-example svg { width:100%; display:block; }
+  #latency-axis-example .axis { stroke:var(--border); stroke-width:1; }
+  #latency-axis-example .grid { stroke:var(--border); stroke-width:1; opacity:.55; }
+  #latency-axis-example .tick { fill:var(--muted-foreground); font-size:12px; }
+  #latency-axis-example .label { fill:var(--foreground); font-size:12px; }
+  #latency-axis-example .metadata { fill:var(--viz-series-1); }
+  #latency-axis-example .vector { fill:var(--viz-series-2); }
+  #latency-axis-example .legend-swatch { width:11px; height:11px; display:inline-block; margin-right:5px; vertical-align:-1px; }
+  #latency-axis-example .legend { display:flex; gap:14px; flex-wrap:wrap; margin:0 0 4px; color:var(--foreground); }
+  #latency-axis-example .legend span { white-space:nowrap; }
+  @media (max-width:600px) { #latency-axis-example .latency-axis-grid { grid-template-columns:1fr; } }
+</style>
+<script>
+(() => {
+  const root = document.getElementById('latency-axis-example');
+  const select = document.getElementById('latency-axis-dataset');
+  const note = document.getElementById('latency-axis-note');
+  const values = {
+    sift: [
+      {s:'0.5%', meta:9.423, vector:0.100}, {s:'1%', meta:6.259, vector:0.068},
+      {s:'5%', meta:2.843, vector:0.033}, {s:'10%', meta:2.092, vector:0.033}
+    ],
+    deep: [
+      {s:'0.5%', meta:21.232, vector:0.166}, {s:'1%', meta:14.949, vector:0.133},
+      {s:'5%', meta:5.281, vector:0.070}, {s:'10%', meta:4.239, vector:0.068}
+    ]
+  };
+  function draw(svg, data, logarithmic) {
+    const rect = svg.getBoundingClientRect();
+    const w = Math.max(300, rect.width || 340), h = 300;
+    const m = {l:58,r:12,t:16,b:54}, pw=w-m.l-m.r, ph=h-m.t-m.b;
+    const yMin = logarithmic ? 0.02 : 0;
+    const yMax = logarithmic ? 30 : 24;
+    const y = v => logarithmic
+      ? m.t + (Math.log10(yMax)-Math.log10(v))/(Math.log10(yMax)-Math.log10(yMin))*ph
+      : m.t + (yMax-v)/yMax*ph;
+    const ticks = logarithmic ? [0.03,0.1,0.3,1,3,10,30] : [0,5,10,15,20];
+    const groupW = pw/data.length, barW = Math.min(22, groupW*.27);
+    let html = `<title>${logarithmic ? 'Log' : 'Linear'} scale latency in milliseconds</title><desc>Metadata codeword phase and vector phase for four selectivities.</desc>`;
+    ticks.forEach(t => {
+      const yy=y(t); if (yy < m.t-1 || yy > h-m.b+1) return;
+      html += `<line class="grid" x1="${m.l}" y1="${yy}" x2="${w-m.r}" y2="${yy}"/><text class="tick" x="${m.l-7}" y="${yy+4}" text-anchor="end">${t}</text>`;
+    });
+    html += `<line class="axis" x1="${m.l}" y1="${m.t}" x2="${m.l}" y2="${h-m.b}"/><line class="axis" x1="${m.l}" y1="${h-m.b}" x2="${w-m.r}" y2="${h-m.b}"/>`;
+    data.forEach((d,i) => {
+      const cx=m.l+groupW*(i+.5), base=y(yMin);
+      const metaY=y(d.meta), vecY=y(d.vector);
+      html += `<rect class="metadata" x="${cx-barW-2}" y="${metaY}" width="${barW}" height="${Math.max(0,base-metaY)}" data-tooltip="${d.s}: metadata/codeword ${d.meta.toFixed(3)} ms"/>`;
+      html += `<rect class="vector" x="${cx+2}" y="${vecY}" width="${barW}" height="${Math.max(0,base-vecY)}" data-tooltip="${d.s}: vector ${d.vector.toFixed(3)} ms"/>`;
+      html += `<text class="label" x="${cx}" y="${h-m.b+19}" text-anchor="middle">${d.s}</text>`;
+    });
+    html += `<text class="label" x="${m.l+pw/2}" y="${h-8}" text-anchor="middle">Selectivity</text><text class="label" transform="translate(14 ${m.t+ph/2}) rotate(-90)" text-anchor="middle">Latency (ms)</text>`;
+    svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    svg.innerHTML=html;
+  }
+  function update() {
+    const data=values[select.value];
+    draw(document.getElementById('latency-linear'), data, false);
+    draw(document.getElementById('latency-log'), data, true);
+    const biggest=(data[0].meta/data[0].vector).toFixed(1);
+    note.textContent=`${select.value.toUpperCase()} 0.5%에서 metadata/codeword phase는 vector phase의 ${biggest}배입니다. 선형 축에서는 vector bar가 거의 보이지 않지만 log 축에서는 두 값을 함께 읽을 수 있습니다.`;
+  }
+  const saved=window.openai?.widgetState?.modelContent;
+  if (saved?.dataset && values[saved.dataset]) select.value=saved.dataset;
+  select.addEventListener('change', () => {
+    update();
+    window.openai?.setWidgetState?.({modelContent:{dataset:select.value},privateContent:null}).catch(()=>{});
+  });
+  new ResizeObserver(update).observe(root);
+  update();
+})();
+</script>

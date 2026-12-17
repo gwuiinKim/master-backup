@@ -1,0 +1,1 @@
+cd examples/nvme && make clean && make && cd -
